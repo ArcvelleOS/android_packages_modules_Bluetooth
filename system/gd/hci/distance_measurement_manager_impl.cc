@@ -1017,6 +1017,18 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     start_distance_measurement_with_cs(it->second.address, connection_handle, false);
   }
 
+  bool is_cs_setup_in_progress(const Address& address) {
+    // Check if there's a requester tracker for this address that's in setup phase
+    for (const auto& [handle, tracker] : cs_requester_trackers_) {
+      if (tracker.address == address) {
+        // CS setup is in progress if setup_complete is false (which means
+        // LE_CS_SET_DEFAULT_SETTINGS and subsequent setup commands haven't completed yet)
+        return !tracker.setup_complete && tracker.state != CsTrackerState::STOPPED;
+      }
+    }
+    return false;
+  }
+
   void send_read_rssi(const Address& address, uint16_t connection_handle) {
     if (rssi_trackers.find(address) == rssi_trackers.end()) {
       log::warn("Can't find rssi tracker for {}", address);
@@ -1983,6 +1995,12 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       log::info("cs set up succeed");
       it->second.retry_counter_for_set_procedure_parameter = 0;
       it->second.setup_complete = true;
+
+      // Notify CSIP or other clients that CS setup is complete
+      if (cs_setup_complete_callback_) {
+        cs_setup_complete_callback_(it->second.address);
+      }
+
       send_le_cs_procedure_enable(connection_handle, Enable::ENABLED);
     }
   }
@@ -3880,6 +3898,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   std::unordered_map<uint16_t, uint16_t> gatt_mtus_;
   std::unordered_map<uint16_t, CsSelectedParams> set_cs_params_;
   DistanceMeasurementCallbacks* distance_measurement_callbacks_ = nullptr;
+  std::function<void(const Address&)> cs_setup_complete_callback_;
   CsOptionalSubfeaturesSupported cs_subfeature_supported_;
   uint8_t num_antennas_supported_ = 0x01;
   uint8_t local_num_config_supported_ = 0x01;
@@ -4011,6 +4030,15 @@ void DistanceMeasurementManagerImpl::HandleRemoteDataTimeout(const Address& addr
                                                              uint16_t connection_handle) {
   pimpl_->handler_->CallOn(pimpl_.get(), &impl::handle_remote_data_timeout, address,
                            connection_handle);
+}
+
+bool DistanceMeasurementManagerImpl::IsCsSetupInProgress(const Address& address) {
+  return pimpl_->is_cs_setup_in_progress(address);
+}
+
+void DistanceMeasurementManagerImpl::RegisterCsSetupCompleteCallback(
+        std::function<void(const Address&)> callback) {
+  pimpl_->cs_setup_complete_callback_ = std::move(callback);
 }
 
 }  // namespace hci
