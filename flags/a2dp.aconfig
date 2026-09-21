@@ -20,7 +20,7 @@ flag {
 flag {
     name: "lhdc_codec_support"
     namespace: "bluetooth"
-    description: "Implement support for the LHDCv5 codec"
+    description: "Implement support for LHDC codecs"
     bug: "423977897"
 }
 
