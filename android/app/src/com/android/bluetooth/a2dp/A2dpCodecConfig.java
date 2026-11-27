@@ -439,7 +439,7 @@ class A2dpCodecConfig {
         codecConfig = new BluetoothCodecConfig.Builder()
                 .setExtendedCodecType(
                         new BluetoothCodecType(
-                                8, BluetoothCodecType.CODEC_ID_LHDCV3, "LHDCV3"))
+                                10, BluetoothCodecType.CODEC_ID_LHDCV3, "LHDC"))
                 .setCodecPriority(mA2dpSourceCodecPriorityLhdcv3)
                 .build();
         codecConfigArray[codecCount++] = codecConfig;

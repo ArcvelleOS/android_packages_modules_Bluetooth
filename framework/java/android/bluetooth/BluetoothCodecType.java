@@ -304,7 +304,7 @@ public final class BluetoothCodecType implements Parcelable {
         }
         if (codecId == CODEC_ID_LHDCV3) {
             return new BluetoothCodecType(
-                    BluetoothCodecConfig.SOURCE_CODEC_TYPE_INVALID, CODEC_ID_LHDCV3, "LHDCV3");
+                    BluetoothCodecConfig.SOURCE_CODEC_TYPE_INVALID, CODEC_ID_LHDCV3, "LHDC");
         }
         return null;
     }
