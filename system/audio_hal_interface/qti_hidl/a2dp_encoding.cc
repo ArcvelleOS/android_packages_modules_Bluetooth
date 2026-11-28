@@ -1199,6 +1199,19 @@ bool a2dp_get_selected_hal_pcm_config(PcmParameters* pcm_config) {
          pcm_config->bitsPerSample != BitsPerSample::BITS_UNKNOWN &&
          pcm_config->channelMode != ChannelMode::UNKNOWN;
 }
+
+// Software encoding (e.g. dual A2DP sharing) may initialize the HAL before an active peer is
+// chosen; fall back to default PCM parameters and let setup_codec() apply the negotiated stream.
+PcmParameters a2dp_get_init_hal_pcm_config() {
+  PcmParameters pcm_config{};
+  if (!a2dp_get_selected_hal_pcm_config(&pcm_config)) {
+    LOG(INFO) << __func__ << ": active peer codec unavailable; using default software PCM config";
+    pcm_config.sampleRate = SampleRate::RATE_44100;
+    pcm_config.channelMode = ChannelMode::STEREO;
+    pcm_config.bitsPerSample = BitsPerSample::BITS_16;
+  }
+  return pcm_config;
+}
 }  // namespace
 
 namespace bluetooth {
@@ -1312,12 +1325,7 @@ bool init(bluetooth::common::MessageLoopThread* message_loop) {
       LOG(WARNING) << __func__ << ":Session type OFFLOAD";
       session_type = SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
     } else {
-      PcmParameters pcm_config{};
-      if (!a2dp_get_selected_hal_pcm_config(&pcm_config)) {
-        LOG(ERROR) << __func__ << ": Failed to get PcmConfiguration";
-        return false;
-      }
-      audio_config.pcmConfig = pcm_config;
+      audio_config.pcmConfig = a2dp_get_init_hal_pcm_config();
       session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
     }
 
@@ -1354,12 +1362,7 @@ bool init(bluetooth::common::MessageLoopThread* message_loop) {
       audio_config.codecConfig = codec_config;
       session_type = SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
     } else {
-      PcmParameters pcm_config{};
-      if (!a2dp_get_selected_hal_pcm_config(&pcm_config)) {
-        LOG(ERROR) << __func__ << ": Failed to get PcmConfiguration";
-        return false;
-      }
-      audio_config.pcmConfig = pcm_config;
+      audio_config.pcmConfig = a2dp_get_init_hal_pcm_config();
       session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
     }
     if (a2dp_sink == nullptr) {
@@ -1445,6 +1448,9 @@ void update_session_params(SessionParamType param_type) {
   }
 }
 
+// Forward declaration for setup_codec() when switching datapath session types.
+static void end_session_locked();
+
 // Set up the codec into BluetoothAudio HAL
 bool setup_codec() {
   std::unique_lock<std::mutex> guard(internal_mutex_);
@@ -1454,9 +1460,19 @@ bool setup_codec() {
     return false;
   }
 
+  SessionType target_session_type =
+          use_hw_a2dp_offload() ? SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH
+                                : SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
+  if (is_session_started && session_type != SessionType::UNKNOWN &&
+      session_type != target_session_type) {
+    LOG(INFO) << __func__ << ": switching session type from " << toString(session_type) << " to "
+              << toString(target_session_type);
+    end_session_locked();
+  }
+
   if (a2dp_sink_2_1) {
     AudioConfiguration_2_1 audio_config{};
-    if (use_hw_a2dp_offload()) {
+    if (target_session_type == SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH) {
       CodecConfiguration_2_1 codec_config{};
       if (!a2dp_get_selected_hal_codec_config_2_1(&codec_config)) {
         LOG(ERROR) << __func__ << ": Failed to get CodecConfiguration";
@@ -1495,7 +1511,7 @@ bool setup_codec() {
     return a2dp_hal_clientif->UpdateAudioConfig_2_1(audio_config);
   } else {
     AudioConfiguration audio_config{};
-    if (use_hw_a2dp_offload()) {
+    if (target_session_type == SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH) {
       CodecConfiguration codec_config{};
       if (!a2dp_get_selected_hal_codec_config(&codec_config)) {
         LOG(ERROR) << __func__ << ": Failed to get CodecConfiguration";
@@ -1544,12 +1560,14 @@ void start_session() {
   }
   LOG(WARNING) << __func__;
   is_playing = false;
-  a2dp_hal_clientif->StartSession();
+  if (a2dp_hal_clientif->StartSession() != 0) {
+    LOG(ERROR) << __func__ << ": Failed to start BluetoothAudio HAL session";
+    return;
+  }
   is_session_started = true;
 }
 
-void end_session() {
-  std::unique_lock<std::mutex> guard(internal_mutex_);
+static void end_session_locked() {
   if (!is_hal_2_0_enabled()) {
     LOG(ERROR) << __func__ << ": BluetoothAudio HAL is not enabled";
     return;
@@ -1584,6 +1602,11 @@ void end_session() {
   is_session_started = false;
   death_handler_thread = nullptr;
   remote_delay = 0;
+}
+
+void end_session() {
+  std::unique_lock<std::mutex> guard(internal_mutex_);
+  end_session_locked();
 }
 
 void ack_stream_started(::bluetooth::audio::a2dp::Status ack) {
