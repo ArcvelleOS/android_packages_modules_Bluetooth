@@ -1258,22 +1258,27 @@ void get_hal_version() {
 
 static bool is_qti_hal_enabled = false;
 
-// Fall back to software encoding as QTI HIDL HAL lacks LHDCv5 offload support.
+// Fall back to software encoding as QTI HIDL HAL lacks LHDC offload support.
 static bool use_hw_a2dp_offload() {
   if (!btif_av_is_a2dp_offload_enabled()) {
     return false;
   }
 
   A2dpCodecConfig* a2dp_config = bta_av_get_a2dp_current_codec();
-  if (a2dp_config == nullptr ||
-      a2dp_config->getCodecConfig().codec_type != BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV5) {
+  if (a2dp_config == nullptr) {
     return true;
   }
 
-  LOG(INFO) << __func__
-            << ": LHDCv5 selected; using software encoding because the QTI "
-               "HIDL offload HAL has no LHDC codec configuration";
-  return false;
+  switch (a2dp_config->getCodecConfig().codec_type) {
+    case BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV3:
+    case BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV5:
+      LOG(INFO) << __func__
+                << ": LHDC selected; using software encoding because the QTI "
+                   "HIDL offload HAL has no LHDC codec configuration";
+      return false;
+    default:
+      return true;
+  }
 }
 
 bool is_qc_hal_enabled() {
@@ -1314,17 +1319,19 @@ bool init(bluetooth::common::MessageLoopThread* message_loop) {
 
   get_hal_version();
   if (hal_2_1_enabled) {
+    const bool use_offload = use_hw_a2dp_offload();
     AudioConfiguration_2_1 audio_config{};
-    if (use_hw_a2dp_offload()) {
-      CodecConfiguration_2_1 codec_config{};
-      if (!a2dp_get_selected_hal_codec_config_2_1(&codec_config)) {
-        LOG(ERROR) << __func__ << ": Failed to get CodecConfiguration";
-        return false;
-      }
+    CodecConfiguration_2_1 codec_config{};
+    if (use_offload && a2dp_get_selected_hal_codec_config_2_1(&codec_config)) {
       audio_config.codecConfig = codec_config;
       LOG(WARNING) << __func__ << ":Session type OFFLOAD";
       session_type = SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
     } else {
+      if (use_offload) {
+        LOG(WARNING) << __func__
+                     << ": Failed to get CodecConfiguration during init; falling back to "
+                        "software PCM config until setup_codec()";
+      }
       audio_config.pcmConfig = a2dp_get_init_hal_pcm_config();
       session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
     }
@@ -1352,16 +1359,18 @@ bool init(bluetooth::common::MessageLoopThread* message_loop) {
       remote_delay = 0;
     }
   } else {
+    const bool use_offload = use_hw_a2dp_offload();
     AudioConfiguration audio_config{};
-    if (use_hw_a2dp_offload()) {
-      CodecConfiguration codec_config{};
-      if (!a2dp_get_selected_hal_codec_config(&codec_config)) {
-        LOG(ERROR) << __func__ << ": Failed to get CodecConfiguration";
-        return false;
-      }
+    CodecConfiguration codec_config{};
+    if (use_offload && a2dp_get_selected_hal_codec_config(&codec_config)) {
       audio_config.codecConfig = codec_config;
       session_type = SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
     } else {
+      if (use_offload) {
+        LOG(WARNING) << __func__
+                     << ": Failed to get CodecConfiguration during init; falling back to "
+                        "software PCM config until setup_codec()";
+      }
       audio_config.pcmConfig = a2dp_get_init_hal_pcm_config();
       session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
     }
@@ -1451,6 +1460,11 @@ void update_session_params(SessionParamType param_type) {
 // Forward declaration for setup_codec() when switching datapath session types.
 static void end_session_locked();
 
+static bool pcm_config_equals(const PcmParameters& a, const PcmParameters& b) {
+  return a.sampleRate == b.sampleRate && a.bitsPerSample == b.bitsPerSample &&
+         a.channelMode == b.channelMode;
+}
+
 // Set up the codec into BluetoothAudio HAL
 bool setup_codec() {
   std::unique_lock<std::mutex> guard(internal_mutex_);
@@ -1486,23 +1500,23 @@ bool setup_codec() {
         LOG(ERROR) << __func__ << ": Failed to get PcmConfiguration";
         return false;
       }
-      session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
       A2dpCodecConfig* a2dp_config = bta_av_get_a2dp_current_codec();
       if (a2dp_config == nullptr) {
         LOG(WARNING) << __func__ << ": failure to get A2DP codec config";
         return false;
       }
+      if (is_session_started && session_type == SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH &&
+          !pcm_config_equals(a2dp_sink_2_1->GetAudioConfiguration().pcmConfig, pcm_config)) {
+        LOG(INFO) << __func__ << ": software PCM config changed; ending active HAL session";
+        end_session_locked();
+      }
+      session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
       btav_a2dp_codec_config_t current_codec = a2dp_config->getCodecConfig();
       audio_config.pcmConfig = pcm_config;
       sw_codec_type = current_codec.codec_type;
     }
 
-    if (a2dp_sink_2_1 == nullptr) {
-      LOG(WARNING) << __func__ << "Init A2dpTransport_2_1";
-      a2dp_sink_2_1 = new A2dpTransport_2_1(session_type, audio_config);
-    } else {
-      a2dp_sink_2_1->Init(session_type, audio_config);
-    }
+    a2dp_sink_2_1->Init(session_type, audio_config);
 
     // store the MTU as well
     RawAddress peer_addr = btif_av_source_active_peer();
@@ -1525,12 +1539,18 @@ bool setup_codec() {
         LOG(ERROR) << __func__ << ": Failed to get PcmConfiguration";
         return false;
       }
-      session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
       A2dpCodecConfig* a2dp_config = bta_av_get_a2dp_current_codec();
       if (a2dp_config == nullptr) {
         LOG(WARNING) << __func__ << ": failure to get A2DP codec config";
         return false;
       }
+      if (is_session_started && a2dp_sink != nullptr &&
+          session_type == SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH &&
+          !pcm_config_equals(a2dp_sink->GetAudioConfiguration().pcmConfig, pcm_config)) {
+        LOG(INFO) << __func__ << ": software PCM config changed; ending active HAL session";
+        end_session_locked();
+      }
+      session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
       btav_a2dp_codec_config_t current_codec = a2dp_config->getCodecConfig();
       audio_config.pcmConfig = pcm_config;
       sw_codec_type = current_codec.codec_type;
