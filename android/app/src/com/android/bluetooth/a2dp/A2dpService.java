@@ -1709,7 +1709,10 @@ public class A2dpService extends ConnectableProfile {
         boolean matchesSampleRate = (targetSampleRate == BluetoothCodecConfig.SAMPLE_RATE_NONE || current.getSampleRate() == targetSampleRate);
         boolean matchesBits = (targetBitsPerSample == BluetoothCodecConfig.BITS_PER_SAMPLE_NONE || current.getBitsPerSample() == targetBitsPerSample);
         boolean matchesChannel = (targetChannelMode == BluetoothCodecConfig.CHANNEL_MODE_NONE || current.getChannelMode() == targetChannelMode);
-        boolean matchesSpecific1 = (savedCodecSpecific1 == 0L || !A2dpCodecConfig.hasLhdcQualityChange(current, requestedConfig));
+        boolean matchesSpecific1 = savedCodecSpecific1 == 0L
+                || (current.getCodecType() == BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC
+                        ? current.getCodecSpecific1() == savedCodecSpecific1
+                        : !A2dpCodecConfig.hasLhdcQualityChange(current, requestedConfig));
 
         if (matchesCodec && matchesSampleRate && matchesBits && matchesChannel && matchesSpecific1) {
             return false;
