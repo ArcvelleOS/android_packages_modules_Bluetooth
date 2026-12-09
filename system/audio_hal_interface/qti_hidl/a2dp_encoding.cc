@@ -1477,12 +1477,8 @@ bool setup_codec() {
   SessionType target_session_type =
           use_hw_a2dp_offload() ? SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH
                                 : SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
-  if (is_session_started && session_type != SessionType::UNKNOWN &&
-      session_type != target_session_type) {
-    LOG(INFO) << __func__ << ": switching session type from " << toString(session_type) << " to "
-              << toString(target_session_type);
-    end_session_locked();
-  }
+  const bool switching_datapath = is_session_started && session_type != SessionType::UNKNOWN &&
+                                  session_type != target_session_type;
 
   if (a2dp_sink_2_1) {
     AudioConfiguration_2_1 audio_config{};
@@ -1492,7 +1488,10 @@ bool setup_codec() {
         LOG(ERROR) << __func__ << ": Failed to get CodecConfiguration";
         return false;
       }
-      session_type = SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
+      if (switching_datapath) {
+        end_session_locked();
+      }
+      session_type = target_session_type;
       audio_config.codecConfig = codec_config;
     } else {
       PcmParameters pcm_config{};
@@ -1505,9 +1504,10 @@ bool setup_codec() {
         LOG(WARNING) << __func__ << ": failure to get A2DP codec config";
         return false;
       }
-      if (is_session_started && session_type == SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH &&
-          !pcm_config_equals(a2dp_sink_2_1->GetAudioConfiguration().pcmConfig, pcm_config)) {
-        LOG(INFO) << __func__ << ": software PCM config changed; ending active HAL session";
+      const bool pcm_changed = is_session_started &&
+              session_type == SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH &&
+              !pcm_config_equals(a2dp_sink_2_1->GetAudioConfiguration().pcmConfig, pcm_config);
+      if (switching_datapath || pcm_changed) {
         end_session_locked();
       }
       session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
@@ -1531,7 +1531,10 @@ bool setup_codec() {
         LOG(ERROR) << __func__ << ": Failed to get CodecConfiguration";
         return false;
       }
-      session_type = SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
+      if (switching_datapath) {
+        end_session_locked();
+      }
+      session_type = target_session_type;
       audio_config.codecConfig = codec_config;
     } else {
       PcmParameters pcm_config{};
@@ -1544,10 +1547,10 @@ bool setup_codec() {
         LOG(WARNING) << __func__ << ": failure to get A2DP codec config";
         return false;
       }
-      if (is_session_started && a2dp_sink != nullptr &&
-          session_type == SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH &&
-          !pcm_config_equals(a2dp_sink->GetAudioConfiguration().pcmConfig, pcm_config)) {
-        LOG(INFO) << __func__ << ": software PCM config changed; ending active HAL session";
+      const bool pcm_changed = is_session_started && a2dp_sink != nullptr &&
+              session_type == SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH &&
+              !pcm_config_equals(a2dp_sink->GetAudioConfiguration().pcmConfig, pcm_config);
+      if (switching_datapath || pcm_changed) {
         end_session_locked();
       }
       session_type = SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH;
